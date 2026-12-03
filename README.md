@@ -83,13 +83,18 @@ D3, D4, D5, D6, D7, D8, D11, D12 → শিল্ডের একই নাম�
 ESP32-CAM: 5V/GND = Buck4 (আপলোডের জন্য MB মডিউল)।
 
 ## ৫. সেটআপ ধাপ
-1. Arduino IDE: Nano-তে `AFMotor` লাইব্রেরি, ESP32 main-এ `ESP32Servo` লাইব্রেরি।
-2. তিনটি .ino-তে WiFi নাম/পাসওয়ার্ড দিন, আপলোড করুন। Serial Monitor (115200) থেকে CAM IP ও ROBOT IP দেখুন (রাউটারে Static/Reserved IP দিলে ভালো)।
-3. Backend:
+1. Arduino IDE: NFirst  install all the necessary libriary from IDE libriary section for each micro-controller after opening each file
+2. তিনটি .ino-তে 2.4GHz WiFi নাম/পাসওয়ার্ড দিন, আপলোড করুন। Upload the each  .ino code into each specific micro-controller . After successfully uploading the code then  Serial Monitor (115200) থেকে CAM (ESP32-CAM) IP ও ROBOT (Main ESP32) IP দেখুন (রাউটারে Static/Reserved IP দিলে ভালো)।
+3. Backend: 
 ```
 cd backend
+
+Open the config.py file and set CAM IP and ESP32 IP
+
+Must have to create a python virtual environment and active it based on your OS(windows/Linux). Then do the below task.
+
 pip install -r requirements.txt
-export CAM_IP=192.168.0.50 ROBOT_IP=192.168.0.51     # Windows: set CAM_IP=...
+
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 4. ব্রাউজারে `http://localhost:8000`।
