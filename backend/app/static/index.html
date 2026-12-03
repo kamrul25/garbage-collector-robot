@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Garbage Collector</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#111;color:#eee}
+header{padding:10px 16px;background:#1b5e20;display:flex;justify-content:space-between;align-items:center}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;padding:12px}
+section{background:#1e1e1e;border-radius:10px;padding:12px}
+h3{margin:0 0 8px;font-size:15px;color:#81c784}
+img{width:100%;border-radius:6px;background:#000;min-height:150px}
+button{background:#2e7d32;color:#fff;border:0;border-radius:6px;padding:10px 14px;margin:3px;font-size:14px;cursor:pointer}
+button.red{background:#c62828}button.gray{background:#455a64}
+.pad{display:grid;grid-template-columns:repeat(3,72px);gap:4px;justify-content:center}
+.pad button{margin:0}
+label{display:flex;justify-content:space-between;font-size:13px;margin-top:8px}
+input[type=range],select{width:100%}
+pre{background:#000;padding:8px;border-radius:6px;max-height:190px;overflow:auto;font-size:12px;white-space:pre-wrap}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#c62828;margin:0 4px 0 10px}.on{background:#43a047}
+</style></head><body>
+<header><b>AI Garbage Collector</b>
+ <span><span class="dot" id="dCam"></span>CAM <span class="dot" id="dBot"></span>ROBOT <span class="dot" id="dAi"></span>AI</span></header>
+<main>
+ <section><h3>Camera (raw)</h3><img src="/api/video/raw"></section>
+ <section><h3>AI detection (plastic / paper)</h3><img src="/api/video/annotated"></section>
+
+ <section><h3>Auto mode</h3>
+  <button onclick="auto(true)">▶ START AUTO</button>
+  <button class="gray" onclick="auto(false)">⏸ PAUSE</button>
+  <button class="red" onclick="api('/api/stop','POST')">■ EMERGENCY STOP</button>
+  <div style="margin-top:8px">State: <b id="state">-</b> &nbsp; Collected: <b id="col">0</b></div>
+  <div>Detections: <span id="dets">-</span></div>
+ </section>
+
+ <section><h3>Chassis (manual, AUTO must be off)</h3>
+  <div class="pad">
+   <span></span><button onclick="mv('F')">▲</button><span></span>
+   <button onclick="mv('L')">◀</button><button class="red" onclick="api('/api/stop','POST')">■</button><button onclick="mv('R')">▶</button>
+   <span></span><button onclick="mv('B')">▼</button><span></span>
+  </div>
+  <label>Pulse (ms) <b id="vms">300</b></label><input id="ms" type="range" min="100" max="1500" step="50" value="300" oninput="vms.textContent=this.value">
+ </section>
+
+ <section><h3>Gripper</h3>
+  <button onclick="arm('pick')">🧲 FULL PICK</button><button class="gray" onclick="arm('home')">Home</button><br>
+  <button onclick="arm('down')">Down</button><button onclick="arm('up')">Up</button>
+  <button onclick="arm('open')">Open</button><button onclick="arm('close')">Close</button>
+ </section>
+
+ <section><h3>Camera settings</h3>
+  <label>Resolution</label>
+  <select onchange="cam('framesize',this.value)">
+   <option value="5">QVGA 320x240</option><option value="8" selected>VGA 640x480</option>
+   <option value="9">SVGA 800x600</option></select>
+  <label>JPEG quality (lower = better)</label>
+  <input type="range" min="8" max="30" value="12" onchange="cam('quality',this.value)">
+  <button onclick="cam('flash',1)">Flash ON</button><button class="gray" onclick="cam('flash',0)">Flash OFF</button>
+  <button class="gray" onclick="cam('vflip',1)">V-flip</button><button class="gray" onclick="cam('hmirror',1)">Mirror</button>
+ </section>
+
+ <section><h3>Parameters (live)</h3><div id="params"></div>
+  <label><span>Search when nothing seen</span><input type="checkbox" id="SEARCH" onchange="setCfg('SEARCH',this.checked)"></label>
+ </section>
+
+ <section><h3>Robot / log</h3><pre id="robot"></pre><pre id="logs"></pre></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+async function api(p,m='GET',b){try{const r=await fetch(p,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});return await r.json();}catch(e){return {}}}
+const auto=e=>api('/api/auto','POST',{enabled:e});
+const mv=d=>api('/api/move','POST',{dir:d,ms:+$('ms').value});
+const arm=a=>api('/api/arm','POST',{action:a});
+const cam=(v,x)=>api('/api/cam','POST',{var:v,val:+x});
+const setCfg=(k,v)=>api('/api/config','POST',{[k]:v});
+const PARAMS=[["CONF","Confidence",.1,.9,.05],["ALIGN_TOL","Align tolerance",.03,.4,.01],["PICK_Y","Pick line (bbox bottom)",.5,.98,.01],
+ ["SPEED","Forward speed",100,255,5],["TURN_SPEED","Turn speed",100,255,5],["FWD_MS","Forward pulse ms",100,1000,50],["TURN_MS_MAX","Max turn ms",100,800,50]];
+(async()=>{const c=await api('/api/config');
+ $('SEARCH').checked=c.SEARCH;
+ $('params').innerHTML=PARAMS.map(([k,n,a,b,s])=>`<label>${n} <b id="v_${k}">${c[k]}</b></label>
+  <input type="range" min="${a}" max="${b}" step="${s}" value="${c[k]}"
+   oninput="document.getElementById('v_${k}').textContent=this.value" onchange="setCfg('${k}',+this.value)">`).join('');})();
+async function poll(){const s=await api('/api/status');if(!s.state){return}
+ $('state').textContent=s.state;$('col').textContent=s.collected;
+ $('dCam').className='dot '+(s.cam.online?'on':'');$('dBot').className='dot '+(s.robot.online?'on':'');$('dAi').className='dot '+(s.ai.error?'':'on');
+ $('dets').textContent=s.ai.detections.map(d=>d.label+' '+d.conf).join(', ')||'none';
+ $('robot').textContent='ROBOT '+JSON.stringify(s.robot)+'\nCAM fps '+s.cam.fps+' | AI fps '+s.ai.fps+(s.ai.error?'\n'+s.ai.error:'');
+ $('logs').textContent=s.logs.join('\n');}
+setInterval(poll,800);poll();
+</script></body></html>

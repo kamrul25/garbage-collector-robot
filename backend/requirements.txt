@@ -1,0 +1,6 @@
+fastapi
+uvicorn[standard]
+opencv-python
+requests
+numpy
+ultralytics        # YOLOv8 (installs torch). If you use a custom PyTorch model, edit app/detector.py
