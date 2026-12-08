@@ -10,13 +10,15 @@ section{background:#1e1e1e;border-radius:10px;padding:12px}
 h3{margin:0 0 8px;font-size:15px;color:#81c784}
 img{width:100%;border-radius:6px;background:#000;min-height:150px}
 button{background:#2e7d32;color:#fff;border:0;border-radius:6px;padding:10px 14px;margin:3px;font-size:14px;cursor:pointer}
-button.red{background:#c62828}button.gray{background:#455a64}
+button.red{background:#c62828}button.gray{background:#455a64}button.blue{background:#1565c0}
 .pad{display:grid;grid-template-columns:repeat(3,72px);gap:4px;justify-content:center}
 .pad button{margin:0}
 label{display:flex;justify-content:space-between;font-size:13px;margin-top:8px}
 input[type=range],select{width:100%}
+input[type=text]{width:100%;box-sizing:border-box;background:#000;color:#eee;border:1px solid #444;border-radius:6px;padding:7px}
 pre{background:#000;padding:8px;border-radius:6px;max-height:190px;overflow:auto;font-size:12px;white-space:pre-wrap}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#c62828;margin:0 4px 0 10px}.on{background:#43a047}
+small{color:#aaa}
 </style></head><body>
 <header><b>AI Garbage Collector</b>
  <span><span class="dot" id="dCam"></span>CAM <span class="dot" id="dBot"></span>ROBOT <span class="dot" id="dAi"></span>AI</span></header>
@@ -24,12 +26,33 @@ pre{background:#000;padding:8px;border-radius:6px;max-height:190px;overflow:auto
  <section><h3>Camera (raw)</h3><img src="/api/video/raw"></section>
  <section><h3>AI detection (plastic / paper)</h3><img src="/api/video/annotated"></section>
 
+ <section><h3>Target (measured from camera video)</h3>
+  <div style="font-size:22px;margin:6px 0"><b id="tgtMain">no target</b></div>
+  <div id="tgtSub"><small>distance = from the object's position on the floor (needs range calibration)</small></div>
+ </section>
+
  <section><h3>Auto mode</h3>
   <button onclick="auto(true)">▶ START AUTO</button>
   <button class="gray" onclick="auto(false)">⏸ PAUSE</button>
   <button class="red" onclick="api('/api/stop','POST')">■ EMERGENCY STOP</button>
   <div style="margin-top:8px">State: <b id="state">-</b> &nbsp; Collected: <b id="col">0</b></div>
   <div>Detections: <span id="dets">-</span></div>
+ </section>
+
+ <section><h3>Devices (IP)</h3>
+  <div>CAM: <b id="camIpTxt">-</b> <small id="camMode"></small></div>
+  <div>ROBOT: <b id="botIpTxt">-</b></div>
+  <button class="blue" onclick="scan()">🔍 Scan network</button>
+  <label><span>Auto-discover (UDP)</span><input type="checkbox" id="AUTO_DISCOVER" onchange="saveDev()"></label>
+  <label>Camera IP (manual)</label><input type="text" id="camIp">
+  <label>Robot IP (manual)</label><input type="text" id="botIp">
+  <label>Camera mode</label>
+  <select id="camModeSel" onchange="saveDev()">
+   <option value="auto">auto (stream → snapshot fallback)</option>
+   <option value="stream">stream only (:81/stream)</option>
+   <option value="snapshot">snapshot only (/capture)</option></select>
+  <button class="gray" onclick="saveDev(true)">Save IP</button>
+  <div><small id="scanMsg"></small></div>
  </section>
 
  <section><h3>Chassis (manual, AUTO must be off)</h3>
@@ -43,23 +66,40 @@ pre{background:#000;padding:8px;border-radius:6px;max-height:190px;overflow:auto
 
  <section><h3>Gripper</h3>
   <button onclick="arm('pick')">🧲 FULL PICK</button><button class="gray" onclick="arm('home')">Home</button><br>
-  <button onclick="arm('down')">Down</button><button onclick="arm('up')">Up</button>
-  <button onclick="arm('open')">Open</button><button onclick="arm('close')">Close</button>
+  <button onclick="arm('down')">Arm DOWN</button><button onclick="arm('up')">Arm UP</button>
+  <button onclick="arm('open')">Grip OPEN</button><button onclick="arm('close')">Grip CLOSE</button>
+  <div style="margin-top:6px">Live angle → lift: <b id="liftNow">-</b>° &nbsp; grip: <b id="gripNow">-</b>°</div>
+ </section>
+
+ <section><h3>Servo calibration (live)</h3>
+  <small>Lift travel = |DOWN − UP| (এখন ১২০°). Grip catch = CLOSE (এখন ৯০°). Right servo auto-mirrored (180 − angle).</small>
+  <div id="calib"></div>
+  <button class="blue" onclick="calibSave()">💾 Save to ESP32 (permanent)</button>
+  <div><small id="calibMsg"></small></div>
  </section>
 
  <section><h3>Camera settings</h3>
-  <label>Resolution</label>
-  <select onchange="cam('framesize',this.value)">
-   <option value="5">QVGA 320x240</option><option value="8" selected>VGA 640x480</option>
-   <option value="9">SVGA 800x600</option></select>
-  <label>JPEG quality (lower = better)</label>
-  <input type="range" min="8" max="30" value="12" onchange="cam('quality',this.value)">
+  <small>RGB565 camera: 320x240 only (higher resolution fails / is too slow).</small><br>
   <button onclick="cam('flash',1)">Flash ON</button><button class="gray" onclick="cam('flash',0)">Flash OFF</button>
-  <button class="gray" onclick="cam('vflip',1)">V-flip</button><button class="gray" onclick="cam('hmirror',1)">Mirror</button>
+  <button class="gray" onclick="cam('vflip',1)">V-flip</button><button class="gray" onclick="cam('vflip',0)">V-flip off</button>
+  <button class="gray" onclick="cam('hmirror',1)">Mirror</button><button class="gray" onclick="cam('hmirror',0)">Mirror off</button>
+ </section>
+
+ <section><h3>Distance (ultrasonic + camera)</h3>
+  <div>Ultrasonic: <b id="usNow">-</b> cm &nbsp; Camera est.: <b id="camNow">-</b> cm</div>
+  <div>Used: <b id="fusedNow">-</b> cm <small id="fusedSrc"></small></div>
+  <div>Skipped: <b id="skipN">0</b></div>
+  <label>Camera range calibration — put ONE object centered at a known distance</label>
+  <input type="text" id="rangeCm" placeholder="distance in cm, e.g. 30">
+  <button class="blue" onclick="recRange()">Record point</button>
+  <button class="gray" onclick="resetRange()">Reset</button>
+  <div><small id="rangeMsg"></small></div>
  </section>
 
  <section><h3>Parameters (live)</h3><div id="params"></div>
-  <label><span>Search when nothing seen</span><input type="checkbox" id="SEARCH" onchange="setCfg('SEARCH',this.checked)"></label>
+  <label><span>Search (rotate) when nothing seen</span><input type="checkbox" id="SEARCH" onchange="setCfg('SEARCH',this.checked)"></label>
+  <label><span>Patrol forward (obstacle-safe)</span><input type="checkbox" id="PATROL" onchange="setCfg('PATROL',this.checked)"></label>
+  <label><span>Pick flat objects by camera distance</span><input type="checkbox" id="ALLOW_CAMERA_ONLY" onchange="setCfg('ALLOW_CAMERA_ONLY',this.checked)"></label>
  </section>
 
  <section><h3>Robot / log</h3><pre id="robot"></pre><pre id="logs"></pre></section>
@@ -72,18 +112,60 @@ const mv=d=>api('/api/move','POST',{dir:d,ms:+$('ms').value});
 const arm=a=>api('/api/arm','POST',{action:a});
 const cam=(v,x)=>api('/api/cam','POST',{var:v,val:+x});
 const setCfg=(k,v)=>api('/api/config','POST',{[k]:v});
-const PARAMS=[["CONF","Confidence",.1,.9,.05],["ALIGN_TOL","Align tolerance",.03,.4,.01],["PICK_Y","Pick line (bbox bottom)",.5,.98,.01],
+
+/* ---- parameters ---- */
+const PARAMS=[["CONF","Confidence",.1,.9,.05],["ALIGN_TOL","Align tolerance",.03,.4,.01],["PICK_CM","Pick distance (cm)",6,40,1],["PICK_TOL_CM","Pick window ± (cm)",1,8,1],["PICK_CONF","Min confidence to PICK",.3,.95,.05],["CM_PER_S","Car speed (cm/s at SPEED)",5,60,1],
  ["SPEED","Forward speed",100,255,5],["TURN_SPEED","Turn speed",100,255,5],["FWD_MS","Forward pulse ms",100,1000,50],["TURN_MS_MAX","Max turn ms",100,800,50]];
 (async()=>{const c=await api('/api/config');
- $('SEARCH').checked=c.SEARCH;
+ $('SEARCH').checked=c.SEARCH;$('PATROL').checked=c.PATROL;$('ALLOW_CAMERA_ONLY').checked=c.ALLOW_CAMERA_ONLY;
  $('params').innerHTML=PARAMS.map(([k,n,a,b,s])=>`<label>${n} <b id="v_${k}">${c[k]}</b></label>
   <input type="range" min="${a}" max="${b}" step="${s}" value="${c[k]}"
    oninput="document.getElementById('v_${k}').textContent=this.value" onchange="setCfg('${k}',+this.value)">`).join('');})();
+
+/* ---- servo calibration ---- */
+const CAL=[["lift_up","Arm UP angle",0,180,1],["lift_down","Arm DOWN angle",0,180,1],
+ ["grip_open","Grip OPEN angle",0,180,1],["grip_close","Grip CLOSE (catch) angle",0,180,1],["step","Speed (deg/tick)",0.5,6,0.5]];
+async function loadCalib(){const c=await api('/api/calib'); if(c.lift_up===undefined){$('calibMsg').textContent='ESP32 offline';return}
+ $('calib').innerHTML=CAL.map(([k,n,a,b,s])=>`<label>${n} <b id="c_${k}">${c[k]}</b></label>
+  <input type="range" min="${a}" max="${b}" step="${s}" value="${c[k]}"
+   oninput="document.getElementById('c_${k}').textContent=this.value" onchange="calibSet('${k}',+this.value)">`).join('');
+ $('calibMsg').textContent='Lift travel: '+Math.abs(c.lift_down-c.lift_up)+'°  |  Grip catch: '+c.grip_close+'°';}
+async function calibSet(k,v){const r=await api('/api/calib','POST',{[k]:v});
+ $('calibMsg').textContent=r.error?('Error: '+r.error):('applied (RAM). Lift travel: '+Math.abs(r.lift_down-r.lift_up)+'° | Grip catch: '+r.grip_close+'°  — test with the buttons, then Save');}
+async function calibSave(){const r=await api('/api/calib','POST',{save:1});$('calibMsg').textContent=r.error?('Error: '+r.error):'saved to ESP32 flash ✔';}
+loadCalib();
+
+/* ---- devices ---- */
+async function loadDev(first){const d=await api('/api/devices'); if(!d.cam)return;
+ $('camIpTxt').textContent=d.cam.ip+(d.cam.online?' ✔':' ✘'); $('botIpTxt').textContent=d.robot.ip+(d.robot.online?' ✔':' ✘');
+ $('camMode').textContent=d.cam.online?('('+d.cam.mode+')'):'';
+ if(first||document.activeElement.tagName!=='INPUT'){ if(document.activeElement!==$('camIp'))$('camIp').value=d.cam.ip; if(document.activeElement!==$('botIp'))$('botIp').value=d.robot.ip;}
+ $('AUTO_DISCOVER').checked=d.auto_discover; if(document.activeElement!==$('camModeSel'))$('camModeSel').value=d.cam_mode;}
+async function scan(){$('scanMsg').textContent='scanning...';const d=await api('/api/discover','POST');
+ $('scanMsg').textContent=Object.keys(d.found||{}).length?('found: '+JSON.stringify(d.found)):'no device answered (same WiFi? firmware UDP 4210?)';loadDev(true);}
+async function saveDev(ips){const b={auto_discover:$('AUTO_DISCOVER').checked,cam_mode:$('camModeSel').value};
+ if(ips){b.cam_ip=$('camIp').value;b.robot_ip=$('botIp').value;} await api('/api/devices','POST',b);loadDev(true);}
+loadDev(true);setInterval(()=>loadDev(false),3000);
+
+/* ---- status ---- */
 async function poll(){const s=await api('/api/status');if(!s.state){return}
  $('state').textContent=s.state;$('col').textContent=s.collected;
  $('dCam').className='dot '+(s.cam.online?'on':'');$('dBot').className='dot '+(s.robot.online?'on':'');$('dAi').className='dot '+(s.ai.error?'':'on');
- $('dets').textContent=s.ai.detections.map(d=>d.label+' '+d.conf).join(', ')||'none';
- $('robot').textContent='ROBOT '+JSON.stringify(s.robot)+'\nCAM fps '+s.cam.fps+' | AI fps '+s.ai.fps+(s.ai.error?'\n'+s.ai.error:'');
- $('logs').textContent=s.logs.join('\n');}
+ $('dets').textContent=s.ai.detections.map(d=>d.label+' '+d.conf+' | '+(d.dist_note||'')+d.dist_cm+'cm | '+(d.angle_deg>0?'R':'L')+Math.abs(d.angle_deg||0).toFixed(0)+'°').join('  ;  ')||'none';
+ const t=s.target; if(t){$('tgtMain').textContent=t.label+'  '+(t.dist_note||'')+t.dist_cm+' cm  '+(Math.abs(t.angle_deg)<1?'straight':((t.angle_deg>0?'right ':'left ')+Math.abs(t.angle_deg).toFixed(0)+'°'));
+  $('tgtSub').innerHTML='<small>confidence '+t.conf+(t.calibrated?'':' — <b style="color:#ffb74d">range NOT calibrated (placeholder distances)</b>')+(t.dist_note==='>'?' — farther than calibrated range':'')+'</small>';}
+ else{$('tgtMain').textContent='no target';}
+ if(s.robot.lift!==undefined){$('liftNow').textContent=s.robot.lift;$('gripNow').textContent=s.robot.grip;}
+ $('robot').textContent='ROBOT '+JSON.stringify(s.robot)+'\nCAM '+s.cam.ip+' ('+s.cam.mode+') fps '+s.cam.fps+' | AI fps '+s.ai.fps+(s.ai.error?'\n'+s.ai.error:'');
+ $('logs').textContent=s.logs.join('\n');
+ $('usNow').textContent=(s.robot.dist_cm>0&&s.robot.dist_cm<999)?s.robot.dist_cm:'no echo';
+ const p=s.plan||{};$('camNow').textContent=p.cam_cm??'-';$('fusedNow').textContent=p.dist_cm??'-';$('fusedSrc').textContent=p.flag?('('+p.src+', '+p.flag+')'):'';$('skipN').textContent=s.skipped;}
+async function loadRange(){const r=await api('/api/range');if(!r.points)return;
+ $('rangeMsg').textContent=(r.calibrated?'calibrated':'PLACEHOLDER values - calibrate!')+' | points (y/H → cm): '+r.points.map(p=>p[0]+'→'+p[1]).join(', ');}
+async function recRange(){const cm=parseFloat($('rangeCm').value);if(!(cm>0)){$('rangeMsg').textContent='enter distance in cm';return}
+ $('rangeMsg').textContent='recording...';const r=await api('/api/range/record','POST',{cm});
+ if(r.detail){$('rangeMsg').textContent=r.detail;return} loadRange();}
+async function resetRange(){await api('/api/range/reset','POST');loadRange();}
+loadRange();
 setInterval(poll,800);poll();
 </script></body></html>

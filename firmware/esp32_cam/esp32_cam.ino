@@ -1,6 +1,8 @@
 /*
   ESP32-CAM (AI-Thinker) with RHYX M21-45 (GC2145) Sensor
-  - Software-encodes RGB565 frames to JPEG for backend AI processing
+- Software-encodes RGB565 frames to JPEG for backend AI processing
+- Auto-discovery via UDP Broadcast (Port 4210) -> replies "ESP32_CAM:<IP>"
+- Saved WiFi networks + setup portal ("GC-CAM-SETUP") + mDNS http://gc-cam.local  (see wifi_manager.h)
   Endpoints:
     http://<cam-ip>:81/stream   MJPEG stream
     http://<cam-ip>/capture     Single JPEG snapshot (Recommended for AI polling)
@@ -8,14 +10,21 @@
 */
 #include "esp_camera.h"
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include "esp_http_server.h"
 #include "img_converters.h"
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
 
-// Use my (Kamrul) phone hotspot so that we can any where 
-const char* WIFI_SSID = "oppoA6x";
-const char* WIFI_PASS = "oppoa6x4";
+#include "wifi_manager.h"
+// Default network (used only if nothing better is saved). Others are added via the setup portal.
+const GCWifiCfg CAM_WIFI = {"gc-cam", "GC-CAM-SETUP", "gc12345678", "oppoA6x", "oppoa6x4"};
+
+// UDP Auto-Discovery Config
+WiFiUDP udp;
+const unsigned int UDP_PORT = 4210;
+const char* DEVICE_ID = "ESP32_CAM";
+char udpBuffer[64];
 
 #define PWDN_GPIO_NUM 32
 #define RESET_GPIO_NUM -1
@@ -40,6 +49,20 @@ httpd_handle_t cam_httpd = NULL, stream_httpd = NULL;
 static const char* STREAM_TYPE = "multipart/x-mixed-replace;boundary=frame";
 static const char* STREAM_BOUNDARY = "\r\n--frame\r\n";
 static const char* STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
+
+void handleDiscovery() {
+  int packetSize = udp.parsePacket();
+  if (packetSize) {
+    int len = udp.read(udpBuffer, sizeof(udpBuffer) - 1);
+    if (len > 0) udpBuffer[len] = '\0';
+
+    if (String(udpBuffer) == "DISCOVER_DEVICES") {
+      udp.beginPacket(udp.remoteIP(), udp.remotePort());
+      udp.print(String(DEVICE_ID) + ":" + WiFi.localIP().toString());
+      udp.endPacket();
+    }
+  }
+}
 
 // Helper: Grab RGB565 frame and convert to JPEG in software
 bool get_jpeg_frame(uint8_t **jpg_buf, size_t *jpg_len) {
@@ -155,14 +178,9 @@ void setup() {
     ESP.restart();
   }
 
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(400);
-    Serial.print(".");
-  }
+  gcWifiBegin(CAM_WIFI);                       // saved networks, setup portal, mDNS (portal runs BEFORE the camera servers start)
 
+  udp.begin(UDP_PORT);
   startServers();
   Serial.print("\nCAM IP: "); Serial.println(WiFi.localIP());
   Serial.println("Snapshot: http://" + WiFi.localIP().toString() + "/capture");
@@ -170,9 +188,7 @@ void setup() {
 }
 
 void loop() {
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.reconnect();
-    delay(3000);
-  }
-  delay(1000);
+  handleDiscovery();
+
+  gcWifiLoop(CAM_WIFI);
 }

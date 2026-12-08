@@ -3,9 +3,11 @@ AI part. Default: Ultralytics YOLO (.pt trained on Kaggle, classes like 'plastic
 Using a custom torchvision/PyTorch model? Only edit `infer()` - it must return a list of
 {"label": str, "conf": float, "x1","y1","x2","y2": float}.
 """
+import math
 import threading, time
 import cv2
 from .config import cfg
+from .distance import range_map
 
 
 class Detector:
@@ -15,6 +17,7 @@ class Detector:
         self.model_error = None
         self.latest = None         # dict: dets, w, h, frame_ts, jpeg
         self.fps = 0.0
+        self.hud = ""              # text drawn on the video (set by the planner)
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -50,17 +53,35 @@ class Detector:
         t = max(c, key=lambda d: d["y2"])
         return {**t, "cx": (t["x1"] + t["x2"]) / 2, "cy": (t["y1"] + t["y2"]) / 2}
 
+    @staticmethod
+    def _annotate(dets, w, h):
+        """Camera-only measurement: distance on the floor (calibrated) + direction angle for every object."""
+        half = math.tan(math.radians(cfg["HFOV_DEG"] / 2))
+        for d in dets:
+            ratio = d["y2"] / h
+            d["dist_cm"] = round(range_map.cm(ratio), 1)
+            d["dist_note"] = range_map.note(ratio)
+            err = ((d["x1"] + d["x2"]) / 2 - w / 2) / (w / 2)
+            d["err"] = round(err, 3)
+            d["angle_deg"] = round(math.degrees(math.atan(err * half)), 1)
+
     def _draw(self, frame, dets):
         h, w = frame.shape[:2]
         cv2.line(frame, (w // 2, 0), (w // 2, h), (255, 255, 0), 1)
-        y = int(h * cfg["PICK_Y"])
+        y = int(h * range_map.ratio_for(cfg["PICK_CM"]))
         cv2.line(frame, (0, y), (w, y), (0, 0, 255), 1)          # pick line
         for d in dets:
             col = (0, 200, 0) if self.is_target(d["label"]) else (180, 180, 180)
             p1, p2 = (int(d["x1"]), int(d["y1"])), (int(d["x2"]), int(d["y2"]))
             cv2.rectangle(frame, p1, p2, col, 2)
-            cv2.putText(frame, f"{d['label']} {d['conf']:.2f}", (p1[0], max(15, p1[1] - 5)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 2)
+            txt = f"{d['label']} {d['conf']:.2f} {d.get('dist_note', '')}{d.get('dist_cm', 0):.0f}cm"
+            ang = d.get("angle_deg", 0)
+            if abs(ang) >= 1:
+                txt += f" {'R' if ang > 0 else 'L'}{abs(ang):.0f}"
+            cv2.putText(frame, txt, (p1[0], max(15, p1[1] - 5)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
+        if self.hud:
+            cv2.putText(frame, self.hud, (5, h - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
         return frame
 
     def _loop(self):
@@ -74,6 +95,7 @@ class Detector:
             last = ts
             dets = self.infer(frame)
             h, w = frame.shape[:2]
+            self._annotate(dets, w, h)
             vis = self._draw(frame, dets)
             ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, 75])
             self.latest = {"dets": dets, "w": w, "h": h, "frame_ts": ts,

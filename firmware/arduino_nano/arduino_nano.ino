@@ -1,8 +1,9 @@
+
 /*
-  Arduino Nano - 4WD Motor Controller (L293D / AFMotor V1)
-  ESP32 <-> Nano UART (SoftwareSerial, 9600 baud):
-    ESP32 TX2 (GPIO17) -> Nano A0 (RX)
-    Nano A1 (TX)       -> [1k]--+--[2k]-- GND ; tap -> ESP32 RX2 (GPIO16)
+  Arduino Uno - 4WD Motor Controller (L293D / AFMotor V1)
+  ESP32 <-> Uno UART (SoftwareSerial, 9600 baud):
+    ESP32 TX2 (GPIO17) -> Uno A0 (RX)
+    Uno A1 (TX)       -> [1k]--+--[2k]-- GND ; tap -> ESP32 RX2 (GPIO16)
   Protocol ('\n' terminated):
     M,<F|B|L|R>,<0..255>,<ms> -> drive for <ms>, auto-stop, reply "DONE"
     S                         -> stop immediately, reply "DONE"
@@ -77,7 +78,7 @@ void drive(char d, int spd, unsigned long ms) {
       setSide(mRF, mRB, true,  RIGHT_INVERT, spd);
       break;
     case 'R':
-      setSide(mLF, mLB, true,  RIGHT_INVERT, spd);
+      setSide(mLF, mLB, true,  LEFT_INVERT, spd);
       setSide(mRF, mRB, false, RIGHT_INVERT, spd);
       break;
     default:
