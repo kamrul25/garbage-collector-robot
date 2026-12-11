@@ -1,234 +1,221 @@
 # AI Garbage Collector (ESP32 + ESP32-CAM + Nano + FastAPI)
 
-## ১. ফোল্ডার স্ট্রাকচার
-```
+## 1. Folder Structure
+```text
 garbage-collector/
 ├── README.md
 ├── firmware/
-│   ├── esp32_main/esp32_main.ino      # মেইন কন্ট্রোলার: WiFi API + সার্ভো + HC-SR04 + Nano UART
-│   ├── esp32_cam/esp32_cam.ino        # ক্যামেরা স্ট্রিম (MJPEG)
-│   └── arduino_nano/arduino_nano.ino  # L293D শিল্ড দিয়ে 4WD মোটর
+│   ├── esp32_main/esp32_main.ino      # Main controller: WiFi API + Servo + HC-SR04 + Nano UART
+│   ├── esp32_cam/esp32_cam.ino        # Camera stream (MJPEG)
+│   └── arduino_nano/arduino_nano.ino  # 4WD motors via L293D shield
 └── backend/
     ├── requirements.txt
-    ├── models/best.pt                 # <- Kaggle-এ ট্রেন করা মডেল এখানে রাখবেন
+    ├── models/best.pt                 # <- Place your Kaggle-trained model here
     └── app/
-        ├── main.py      # FastAPI + API endpoints
-        ├── config.py    # IP, threshold, speed (লাইভ বদলানো যায়)
-        ├── camera.py    # ESP32-CAM stream reader
-        ├── detector.py  # PyTorch/YOLO inference + টার্গেট বাছাই
-        ├── planner.py   # অটো লজিক: search → align → approach → pick
-        ├── robot.py     # ESP32 main-এর HTTP client
-        └── static/index.html   # কন্ট্রোল প্যানেল
+        ├── main.py                    # FastAPI + API endpoints
+        ├── config.py                  # IP, threshold, speed (can be changed live)
+        ├── camera.py                  # ESP32-CAM stream reader
+        ├── detector.py                # PyTorch/YOLO inference + target selection
+        ├── planner.py                 # Auto logic: search → align → approach → pick
+        ├── robot.py                   # HTTP client for ESP32 main
+        └── static/index.html          # Control panel
 ```
 
-## ২. সিস্টেম ফ্লো
-```
+## 2. System Flow
+```text
 ESP32-CAM --MJPEG/WiFi--> Laptop (FastAPI + PyTorch)
-                              │ detect (plastic/paper) → bbox → দিক+দূরত্ব
+                              │ detect (plastic/paper) → bbox → direction + distance
                               ▼  HTTP (WiFi)
-                         ESP32 main ──UART (শুধু TX)──> Nano ──> L293D ──> 4WD
-                              └── HC-SR04 (সামনে): ESP32 নিজে দূরত্ব মেপে গাড়ি থামায়
+                         ESP32 main ──UART (TX only)──> Nano ──> L293D ──> 4WD
+                              └── HC-SR04 (front): ESP32 measures distance and stops the car itself
                               └──PWM──> 4x MG90S (lift x2, grip x2)
-ESP32 main /status (chassis_busy, arm_busy) = "done signal" ব্যাকএন্ডে ফেরত
+ESP32 main /status (chassis_busy, arm_busy) = "done signal" returned to backend
 ```
 
-## ৩. পাওয়ার ডিজাইন
-ব্যাটারি: 3x18650 সিরিজ = 11.1V (পূর্ণ 12.6V, কাটঅফ 9V)।
-**অবশ্যই 3S BMS (চার্জ/ডিসচার্জ প্রটেকশন) + 5A ফিউজ + মেইন সুইচ ব্যবহার করুন।**
+## 3. Power Design
+Battery: 3x18650 in series = 11.1V (full 12.6V, cutoff 9V).
+**You must use a 3S BMS (charge/discharge protection) + 5A fuse + main switch.**
 
-```
-Battery 3S ─ fuse 5A ─ SWITCH ─┬─ Buck1 (6.5V) ──> L293D shield EXT_PWR (মোটর)
-                               ├─ Buck2 (5.1V) ──> 4x MG90S সার্ভো  (+1000uF 16V)
+```text
+Battery 3S ─ fuse 5A ─ SWITCH ─┬─ Buck1 (6.5V) ──> L293D shield EXT_PWR (motors)
+                               ├─ Buck2 (5.1V) ──> 4x MG90S servos (+1000uF 16V)
                                ├─ Buck3 (5.0V) ──> ESP32 DevKit VIN + HC-SR04 VCC
-                               ├─ Buck4 (5.0V) ──> ESP32-CAM 5V (আলাদা)
-                               └─ Buck5 (5.0V) ──> Nano 5V pin + শিল্ডের লজিক 5V
-সব GND একসাথে (common ground)।
+                               ├─ Buck4 (5.0V) ──> ESP32-CAM 5V (separate)
+                               └─ Buck5 (5.0V) ──> Nano 5V pin + shield logic 5V
+Connect all GNDs together (common ground).
 ```
-**ESP32 (দুটোই) ৩.৫V নয়, ৫V দিন:** বোর্ডের ৩.৩V রেগুলেটরের জন্য VIN-এ ~৪.৫V+ লাগে।
-৩.৫V দিলে WiFi/ক্যামেরা চালুর সময় brownout হয়। ৩.৩V পিনে সরাসরি ৩.৫V দেবেন না।
-| লোড | টিপিক্যাল | পিক |
+**Supply 5V (not 3.5V) to both ESP32 boards:** The onboard 3.3V regulator requires ~4.5V+ at VIN. Supplying 3.5V causes brownouts when WiFi/camera turns on. Do not feed 3.5V directly into the 3.3V pin.
+
+| Load | Typical | Peak |
 |---|---|---|
 | ESP32 DevKit (WiFi) | 0.15A | 0.5A |
 | ESP32-CAM (stream) | 0.25A | 0.5A |
 | Nano + shield logic | 0.05A | 0.1A |
 | 4x MG90S | 0.1A | 2–2.5A |
-| 4x TT মোটর (6.5V) | 0.8A | 2.5A |
-ব্যাটারি থেকে গড় ≈ 1–1.3A, পিক ≈ 3–3.5A (11.1V)। 3000mAh সেলে ≈ ১.৫–২ ঘণ্টা।
-**Buck সেট করার নিয়ম:** লোড লাগানোর আগে মাল্টিমিটারে আউটপুট ভোল্টেজ সেট করুন (6.5 / 5.1 / 5.0 / 5.0 / 5.0)।
-LM2596 3A পর্যন্ত, হিটসিংক/ঠান্ডা রাখুন।
+| 4x TT Motors (6.5V) | 0.8A | 2.5A |
 
-**১০০০µF/16V ক্যাপাসিটর:** Buck2 (সার্ভো) আউটপুটে + কে +, − কে − (পোলারিটি ঠিক রাখুন)।
-সার্ভো চালু হলে ভোল্টেজ ড্রপ থামায়।
+Average draw from battery ≈ 1–1.3A, peak ≈ 3–3.5A (at 11.1V). Runtime is ≈ 1.5–2 hours on 3000mAh cells.
+**Rule for setting Buck converters:** Adjust the output voltage using a multimeter *before* connecting any loads (6.5V / 5.1V / 5.0V / 5.0V / 5.0V). LM2596 supports up to 3A; keep it cool or add heatsinks.
 
-## ৪. ওয়্যারিং
-**ESP32 DevKit ↔ Nano (UART, একমুখী)**
+**1000µF/16V Capacitor:** Connect across Buck2 (servo) output (+ to +, − to −; double-check polarity). This prevents voltage drops when the servos activate.
+
+## 4. Wiring
+**ESP32 DevKit ↔ Nano (UART, one-way)**
 | ESP32 | Nano |
 |---|---|
 | GPIO17 (TX2) | A0 (SoftSerial RX) |
 | GND | GND |
-Nano-র TX (A1) **কোথাও লাগাবেন না**। ESP32 শুধু কমান্ড পাঠায়; থামানোর সিদ্ধান্ত ESP32 নিজেই নেয়।
-(Nano প্রতিটি মুভ নিজের টাইমারেও শেষ করে — ফেইল-সেফ, ESP32/WiFi হ্যাং করলেও গাড়ি থেমে যাবে।)
 
-**ESP32 ↔ HC-SR04** (সেন্সর সামনে, ক্যামেরার নিচে, সমতলে)
-| HC-SR04 | কোথায় |
+**Leave Nano's TX (A1) disconnected.** ESP32 only sends movement commands; ESP32 itself decides when to stop. (Nano also ends each move on its own timer as a fail-safe, so the car stops even if ESP32 or WiFi hangs.)
+
+**ESP32 ↔ HC-SR04** (Mount sensor at the front, below the camera, level with the ground)
+| HC-SR04 | Connection |
 |---|---|
-| VCC | 5V — Buck3-এর আউটপুট (ESP32 VIN যে 5V লাইনে আছে সেখানে) |
-| GND | সবার সাথে common GND |
-| TRIG | ESP32 **GPIO25** (সরাসরি) |
-| ECHO | **1kΩ** → নোড → ESP32 **GPIO34**; নোড থেকে **2kΩ** → GND |
-**ECHO পিনে ৫V আসে, ESP32 শুধু ৩.৩V সহ্য করে — ডিভাইডার ছাড়া লাগালে ESP32 পুড়ে যেতে পারে।**
-ডিভাইডার: ৫V × 2k/(1k+2k) ≈ ৩.৩V। (আগে এই 1k/2k জোড়া Nano→ESP32 UART-এ লাগত; এখন সেটা আর লাগে না, তাই ECHO-তে ব্যবহার হচ্ছে।)
-সেন্সরের VCC/GND-তে মোটর বা সার্ভোর Buck ব্যবহার করবেন না (নয়েজ)। সম্ভব হলে VCC-GND-তে ১০০µF ক্যাপাসিটর দিন।
-ওয়্যারিং চেক: ব্রাউজারে `http://<ESP32-IP>/dist` খুলুন — হাত সামনে ধরলে সংখ্যা বদলাবে (999 = echo নেই)।
+| VCC | 5V — Buck3 output (same 5V rail as ESP32 VIN) |
+| GND | Common GND with everything else |
+| TRIG | ESP32 **GPIO25** (direct) |
+| ECHO | **1kΩ** → Node → ESP32 **GPIO34**; from Node **2kΩ** → GND |
 
-**ESP32 ↔ সার্ভো** (সিগন্যাল 3.3V, পাওয়ার Buck2 থেকে)
-| সার্ভো | GPIO |
+**The ECHO pin outputs 5V, while ESP32 only tolerates 3.3V — connecting without a voltage divider can burn out the ESP32.**
+Divider math: 5V × 2k/(1k+2k) ≈ 3.3V. (Previously this 1k/2k pair was used for Nano→ESP32 UART; since that is no longer needed, it is reused for ECHO.)
+Do not power the sensor's VCC/GND from the motor or servo Buck converters (causes electrical noise). Add a 100µF capacitor across VCC-GND if possible.
+Wiring check: Open `http://<ESP32-IP>/dist` in your browser — wave your hand in front of the sensor to see the number change (999 = no echo).
+
+**ESP32 ↔ Servos** (3.3V signal, power from Buck2)
+| Servo | GPIO |
 |---|---|
-| Lift বাম | 13 |
-| Lift ডান (mirror) | 14 |
-| Grip বাম | 27 |
-| Grip ডান (mirror) | 26 |
-সব সার্ভোর লাল = Buck2 +, বাদামী = GND (ESP32 GND-এর সাথে কমন)।
+| Lift Left | 13 |
+| Lift Right (mirrored) | 14 |
+| Grip Left | 27 |
+| Grip Right (mirrored) | 26 |
 
-**Nano ↔ L293D Motor Shield (V1, 74HC595 টাইপ)** — শিল্ড Uno ফর্ম, Nano-তে জাম্পার দিয়ে:
-D3, D4, D5, D6, D7, D8, D11, D12 → শিল্ডের একই নামের পিন; Nano 5V → শিল্ড 5V; GND → GND।
-শিল্ডের **PWR জাম্পার খুলে ফেলুন**, Buck1 (6.5V) যাবে EXT_PWR টার্মিনালে।
-মোটর: বাম = M1, M2 | ডান = M3, M4 (উল্টো ঘুরলে Nano কোডে LEFT_INVERT/RIGHT_INVERT বদলান)।
+All servo red wires = Buck2 +, brown wires = GND (shared with ESP32 GND).
 
-**সতর্কতা:** Nano/ESP32-এ USB দিয়ে কোড আপলোডের সময় Buck3 ও Buck5 থেকে 5V খুলে রাখুন।
-ESP32-CAM: 5V/GND = Buck4 | Nano 5V = Buck5 | ESP32 VIN = Buck3 (আপলোডের জন্য MB মডিউল)।
+**Nano ↔ L293D Motor Shield (V1, 74HC595 type)** — Shield is Uno form-factor, connect to Nano via jumper wires:
+D3, D4, D5, D6, D7, D8, D11, D12 → matching pin names on the shield; Nano 5V → shield 5V; GND → GND.
+**Remove the PWR jumper** from the shield, and connect Buck1 (6.5V) to the `EXT_PWR` terminal.
+Motors: Left = M1, M2 | Right = M3, M4 (if spinning backward, toggle `LEFT_INVERT`/`RIGHT_INVERT` in the Nano code).
 
-## ৫. সেটআপ ধাপ
-1. Arduino IDE: Nano-তে `AFMotor` লাইব্রেরি, ESP32 main-এ `ESP32Servo` লাইব্রেরি।
-2. তিনটি .ino-তে WiFi নাম/পাসওয়ার্ড দিন, আপলোড করুন। Serial Monitor (115200) থেকে CAM IP ও ROBOT IP দেখুন (রাউটারে Static/Reserved IP দিলে ভালো)।
-3. Backend:
-```
+**Warning:** Disconnect the 5V lines from Buck3 and Buck5 when uploading code to the Nano or ESP32 via USB.
+ESP32-CAM: 5V/GND = Buck4 | Nano 5V = Buck5 | ESP32 VIN = Buck3 (use an MB programmer module for uploading to ESP32-CAM).
+
+## 5. Setup Steps
+1. **Arduino IDE:** Install the `AFMotor` library for Nano, and the `ESP32Servo` library for ESP32 main.
+2. Enter your WiFi SSID and password in the `.ino` files and upload them. Check the Serial Monitor (115200 baud) to note the CAM IP and ROBOT IP (setting Static/Reserved IPs in your router is recommended).
+3. **Backend:**
+```bash
 cd backend
 pip install -r requirements.txt
 export CAM_IP=192.168.0.50 ROBOT_IP=192.168.0.51     # Windows: set CAM_IP=...
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
-4. ব্রাউজারে `http://localhost:8000`।
-5. Kaggle থেকে `best.pt` নামিয়ে `backend/models/best.pt`-এ রাখুন (YOLOv8, ক্লাস নাম `plastic`, `paper`)।
-   নিজের কাস্টম PyTorch মডেল হলে শুধু `detector.py`-র `infer()` বদলান।
+4. Open `http://localhost:8000` in your browser.
+5. Download `best.pt` from Kaggle and place it in `backend/models/best.pt` (YOLOv8/YOLO11, class names `plastic`, `paper`). If using your own custom PyTorch model, only update `infer()` in `detector.py`.
 
-## ৬. ক্যালিব্রেশন (গুরুত্বপূর্ণ)
-1. **প্রথমে চাকা তুলে রেখে** প্যানেল থেকে ম্যানুয়ালি চালিয়ে দিক ঠিক করুন।
-2. গ্রিপারের কোণ: `esp32_main.ino`-র `LIFT_UP/LIFT_DOWN/GRIP_OPEN/GRIP_CLOSE` প্যানেলের বাটন দিয়ে টেস্ট করে ঠিক করুন।
-3. `PICK_CM` ও ক্যামেরা-রেঞ্জ ক্যালিব্রেশন: নিচের §১০ দেখুন (আগের `PICK_Y` আর নেই)।
-4. ক্যামেরা রোবটের সামনে নিচের দিকে ঝুঁকিয়ে লাগান যাতে গ্রিপারের সামনের মেঝে দেখা যায়।
-5. প্রথমে AUTO-তে কম SPEED দিয়ে টেস্ট করুন, EMERGENCY STOP হাতের কাছে রাখুন।
+## 6. Calibration (Important)
+1. **Lift the wheels off the ground first** and test manual driving from the web panel to verify wheel directions.
+2. **Gripper angles:** Test and adjust `LIFT_UP`, `LIFT_DOWN`, `GRIP_OPEN`, and `GRIP_CLOSE` from `esp32_main.ino` using the panel buttons.
+3. **`PICK_CM` and camera-range calibration:** See Section 10 & 11 below (the old `PICK_Y` method is removed).
+4. Tilt the camera downward at the front of the robot so the floor directly in front of the gripper is visible.
+5. Test AUTO mode with a low `SPEED` first, and keep the **EMERGENCY STOP** button within reach.
 
+## 7. How Servos Work (Simple Explanation)
+- MG90S servos do not spin continuously; you send an **angle (0–180°)** and they move to and hold that position.
+- Left and right servos are mounted facing each other, so the right servo is **mirrored**: `right_angle = 180 − left_angle`. The code handles this automatically.
+- **Arm Lift (2 servos):** UP = 0°, DOWN = 120° → 120° total travel.
+- **Gripper (2 servos):** OPEN = 30°, CLOSE (grab) = 90°.
+- **Pick sequence:** UP+OPEN → DOWN → CLOSE(90°) → UP → OPEN (drop into bin) → Home.
+- If the arm moves in the wrong direction (goes up instead of down), swap the `UP` and `DOWN` values.
+- If a servo buzzes/hums at 0°, set `UP = 5–10°` and keep `DOWN = UP + 120`.
+- Adjust live using the **Servo calibration** sliders in the web panel → test with the buttons → click **Save to ESP32** to store values in ESP32 flash memory (persists across reboots without reflashing).
+- New API endpoints: `/arm?action=set&lift=120&grip=90` (direct angle control), `/calib` (read/write calibration).
 
-## ৭. সার্ভো কীভাবে কাজ করে (সহজ ব্যাখ্যা)
-- MG90S ঘুরতেই থাকে না; আপনি **একটা কোণ (০–১৮০°)** দিলে সেই কোণে গিয়ে থেমে থাকে।
-- বাম ও ডান সার্ভো মুখোমুখি লাগানো, তাই ডানটা **উল্টো (mirror)**: `ডান কোণ = ১৮০ − বাম কোণ`। কোড নিজেই এটা করে।
-- **Arm Lift (২টি সার্ভো):** UP = 0°, DOWN = 120° → মোট ১২০° ওঠানামা।
-- **Gripper (২টি সার্ভো):** OPEN = 30°, CLOSE (ধরা) = 90°।
-- Pick সিকোয়েন্স: UP+OPEN → DOWN → CLOSE(90°) → UP → OPEN (বিনে ফেলা) → Home।
-- কোণ ভুল দিকে গেলে (arm নামার বদলে ওঠে) UP ও DOWN মান অদলবদল করুন।
-- ০° ধরে সার্ভো গোঁ-গোঁ করলে UP = 5–10° দিন এবং DOWN = UP + 120 রাখুন।
-- প্যানেলের **Servo calibration** স্লাইডার দিয়ে লাইভ বদলান → বাটনে টেস্ট করুন → **Save to ESP32** চাপলে
-  মান ESP32-র ফ্ল্যাশে সেভ হবে (রিস্টার্টের পরেও থাকবে, রি-ফ্ল্যাশ লাগবে না)।
-- নতুন API: `/arm?action=set&lift=120&grip=90` (সরাসরি কোণ), `/calib` (পড়া/লেখা)।
+## 8. IP Auto-Discovery
+- Both ESP32 boards listen for `DISCOVER_DEVICES` on UDP port 4210 and reply with `ESP32_MAIN:<IP>` / `ESP32_CAM:<IP>`.
+- If a device goes offline, the backend automatically scans the network and updates the IP (works seamlessly even if mobile hotspot IPs change).
+- In the panel's **Devices** section, you can view current IPs, click "Scan network", or enter IPs manually.
+- The laptop and both ESP32s must be on the same WiFi/hotspot. Allow Python through the Windows Firewall if it blocks UDP packets.
 
-## ৮. IP অটো-ডিসকভারি
-- দুই ESP32-ই UDP পোর্ট 4210-এ `DISCOVER_DEVICES` শুনে `ESP32_MAIN:<IP>` / `ESP32_CAM:<IP>` উত্তর দেয়।
-- ব্যাকএন্ড ডিভাইস অফলাইন হলে নিজে স্ক্যান করে IP বদলে নেয় (হটস্পটে IP বদলালেও সমস্যা নেই)।
-- প্যানেলের **Devices** অংশে IP দেখা, "Scan network" বাটন ও ম্যানুয়াল IP দেওয়া যায়।
-- ল্যাপটপ ও দুই ESP32 একই WiFi/হটস্পটে থাকতে হবে। Windows ফায়ারওয়াল UDP আটকালে Python-কে Allow করুন।
+## 9. Camera (RHYX M21-45 / GC2145)
+- Runs at RGB565 320x240; JPEG compression happens onboard, resulting in a lower framerate. `CAM_MODE=auto` tries `/stream` first and falls back to `/capture` polling if needed.
+- Model specs: YOLO11n, classes `paper`, `plastic` (TACO dataset), `imgsz 640` — matches `TARGET_KEYWORDS`.
 
-## ৯. ক্যামেরা (RHYX M21-45 / GC2145)
-- RGB565 320x240, বোর্ডেই JPEG করা হয়, তাই ফ্রেমরেট কম। `CAM_MODE=auto` প্রথমে `/stream`, ব্যর্থ হলে `/capture` পোলিং।
-- আপনার মডেল: YOLO11n, ক্লাস `paper`, `plastic` (TACO ডেটা), imgsz 640 — `TARGET_KEYWORDS` মিলে গেছে।
+## 10. (Optional — Not Currently Installed) Ultrasonic Sensor HC-SR04
+> `USE_ULTRASONIC = false` is set in the ESP32 firmware. Set it to `true` if you install the sensor; otherwise, leave it as-is and the system will run using camera-based distance (Section 11).
 
+### Where the Sensor Connects
+HC-SR04 connects to the **main ESP32** (Wiring Section 4). The ESP32 measures echoes via interrupts (non-blocking), polls every 50ms, keeps a median of 3 readings, and sends `S` (stop) directly to the Nano if two consecutive readings fall within the stop threshold while driving forward. The backend reads `dist_cm` via `/status`.
 
-## ১০. (ঐচ্ছিক — এখন ইনস্টল করা নেই) আল্ট্রাসনিক সেন্সর HC-SR04
-> ESP32 ফার্মওয়্যারে `USE_ULTRASONIC = false` আছে। সেন্সর লাগালে `true` করুন; না লাগালে কিছু বদলাতে হবে না — সিস্টেম ক্যামেরা-দূরত্বে (§১১) চলে।
+### How It Works
+1. The camera detects a target and centers it (ALIGN).
+2. The car stops and takes the median of 3 ultrasonic readings while also estimating distance from the camera bounding box (**camera range**).
+3. Both readings are fused (`fuse`):
+   - **agree** (roughly equal) → trusts the ultrasonic reading; ESP32 stops the car at `PICK_CM`.
+   - **blocked** (sensor sees something much closer) → obstacle in front of target → backs up, turns away, and **restarts from scratch**.
+   - **us_far / camonly** (sensor misses the target, such as flat paper on the floor) → approaches in small steps using camera distance.
+4. Once within `PICK_CM ± PICK_TOL_CM`: if confidence ≥ `PICK_CONF`, it executes **PICK**; otherwise **SKIP**.
+5. After either PICK or SKIP, the system executes RESET: clears the target, resets counters, and returns to SEARCH. On SKIP, it backs up, turns away, and ignores objects in that spot for `SKIP_COOLDOWN_S` seconds.
+6. If nothing is found, it rotates 360° to scan; if `PATROL` is enabled, it drives forward safely (turning if clearance drops below `CLEAR_CM`).
+7. While driving forward, the ESP32 enforces a hard stop if anything comes within `SAFE_CM` (15 cm).
 
-### সেন্সর কোথায় আছে
-HC-SR04 এখন **মেইন ESP32-তে** (ওয়্যারিং §৪)। ESP32 ইন্টারাপ্ট দিয়ে echo মাপে (ব্লকিং নয়), ৫০ms পরপর রিডিং নেয়,
-৩টির median রাখে এবং সামনে চলার সময় ২ বার পরপর সীমার ভেতরে পড়লে নিজেই Nano-কে `S` (থামো) পাঠায়।
-ব্যাকএন্ড `/status` থেকে `dist_cm` পায়।
+### Calibration (In This Order)
+1. **`CM_PER_S`:** Run manual Forward for 1000ms in an open area, measure the distance traveled in cm, and enter it into the `Car speed` slider.
+2. **`PICK_CM`:** Place a bottle within the gripper's grasp; enter the displayed "Ultrasonic" reading into `Pick distance`.
+3. **Camera range:** Center a bottle at 3–4 known distances (e.g., 15, 25, 40, 60 cm), type the ruler-measured distance from the sensor, and click **Record point**.
+4. The red line on the video feed now marks the `PICK_CM` position.
 
-### কীভাবে কাজ করে
-1. ক্যামেরা টার্গেট চিনে সেটাকে ঠিক মাঝে আনে (ALIGN)।
-2. গাড়ি থেমে আল্ট্রাসনিক ৩ বার মেপে median নেয়; ক্যামেরার bbox থেকেও দূরত্ব আন্দাজ করে (**ক্যামেরা রেঞ্জ**)।
-3. দুটো মেলানো হয় (`fuse`):
-   - **agree** (প্রায় সমান) → আল্ট্রাসনিক ধরা হয়, ESP32 `PICK_CM` দূরত্বে গাড়ি থামায়।
-   - **blocked** (সেন্সর অনেক কাছে কিছু দেখছে) → টার্গেটের সামনে বাধা → পিছিয়ে ঘুরে সরে যায়, তারপর **শূন্য থেকে শুরু**।
-   - **us_far / camonly** (সেন্সর টার্গেট দেখছে না, যেমন মেঝেতে সমতল কাগজ) → ক্যামেরার দূরত্বে ছোট ছোট ধাপে এগোয়।
-4. দূরত্ব `PICK_CM ± PICK_TOL_CM`-এর ভেতরে এলে সিদ্ধান্ত: confidence ≥ `PICK_CONF` হলে **PICK**, না হলে **SKIP**।
-5. PICK বা SKIP — দুই ক্ষেত্রেই RESET: টার্গেট ভুলে যায়, কাউন্টার শূন্য, আবার SEARCH।
-   SKIP হলে একটু পিছিয়ে ঘুরে সরে যায় এবং কয়েক সেকেন্ড (`SKIP_COOLDOWN_S`) ওই জায়গার জিনিস উপেক্ষা করে।
-6. কিছু না পেলে পুরো ঘুরে দেখে; `PATROL` চালু থাকলে নিরাপদে সামনে এগোয় (সামনে `CLEAR_CM`-এর কম ফাঁকা থাকলে ঘুরে যায়)।
-7. সামনে এগোনোর সময় ESP32 সবসময় `SAFE_CM` (১৫ সেমি)-এর ভেতরে ঢুকতে দেয় না।
+### Limitations (Honest Assessment)
+- HC-SR04 has a ~15° beam cone; soft, angled, or tiny objects may not return clean echoes, and flat objects below sensor height (like paper on the floor) are invisible to it—hence the camera-range fallback.
+- Stopping is handled by ESP32 (not Nano), so if WiFi/ESP32 hangs, ultrasonic stopping won't trigger; the Nano's hardware timer fail-safe (max 1.2s per move) acts as backup.
+- The sensor only faces forward; reversing and turning have no obstacle detection, so reverse moves (`BACK_MS`) are kept short.
+- Without camera-range calibration, default values are rough estimates (marked "PLACEHOLDER" in the panel).
+- After a SKIP, the robot may re-detect and retry the same object later.
 
-### ক্যালিব্রেশন (এই ক্রমে)
-1. **CM_PER_S:** প্যানেলে ম্যানুয়াল Forward ১০০০ms (সামনে ফাঁকা জায়গা) চালিয়ে কত সেমি গেল মাপুন → `Car speed` স্লাইডারে দিন।
-2. **PICK_CM:** একটা বোতল গ্রিপারের নাগালে (যেখানে ধরা যায়) রাখুন; "Ultrasonic" রিডিং যা দেখায় সেটাই `Pick distance`।
-3. **ক্যামেরা রেঞ্জ:** একটা বোতল ঠিক মাঝে রেখে ৩–৪টি দূরত্বে (যেমন ১৫, ২৫, ৪০, ৬০ সেমি) দূরত্ব লিখে **Record point** চাপুন। (দূরত্ব = সেন্সর থেকে বস্তু, রুলার দিয়ে মাপা।)
-4. লাল লাইন (ভিডিওতে) এখন `PICK_CM`-এর অবস্থান দেখায়।
+## 11. Sensorless Mode: Distance & Direction from Video (Current Setup)
+- ESP32-CAM only streams video; **the backend calculates distance and angle** on the laptop.
+- **Distance:** Because the camera is fixed on the robot and trash lies on a flat floor, objects farther away appear higher in the frame. The bottom edge of the bounding box (`y2/H`) maps to centimeters via your calibration table (interpolated in `1/distance` space), independent of object size.
+- **Direction:** Horizontal offset of the bounding box center from the image center maps to an angle (assumes `HFOV_DEG` = 62°; adjustable in the panel).
+- The **Target** card and video overlay display values like `plastic 0.82 28cm R12` (`R`/`L` = degrees right/left). `>70` means farther than your furthest calibration point (lower bound only).
+- The robot re-evaluates distance after every step (closed-loop), naturally correcting small movement errors.
 
-### সীমাবদ্ধতা (সৎ কথা)
-- HC-SR04-এর বিম ~১৫° কোণের; নরম, ঢালু বা ছোট জিনিসে echo ঠিক ফেরে না। সেন্সরের উচ্চতার নিচের জিনিস (মেঝের সমতল কাগজ) সে দেখেই না। তাই ক্যামেরা-রেঞ্জ ফলব্যাক রাখা হয়েছে।
-- থামানো এখন ESP32 করে (Nano নয়), তাই WiFi/ESP32 হ্যাং হলে সীমা-থামা কাজ করবে না; তখন Nano-র টাইমার-থামাই ভরসা (প্রতি মুভ সর্বোচ্চ ১.২ সেকেন্ড, ব্যাকএন্ড এর বেশি পাঠায় না)।
-- সেন্সর শুধু সামনে। ঘোরা ও পিছনে যাওয়ার সময় কোনো সুরক্ষা নেই; কোডে পিছনে যাওয়া ছোট (`BACK_MS`) রাখা হয়েছে।
-- ক্যামেরা-রেঞ্জ ক্যালিব্রেশন না করলে ডিফল্ট মান আন্দাজ-ভিত্তিক (প্যানেলে "PLACEHOLDER" লেখা দেখায়)।
-- SKIP-এর পর একই বস্তু আবার দেখলে আবার চেষ্টা করতে পারে।
+### Calibration (One-Time, With Camera Firmly Mounted)
+1. Secure the camera tightly with tape or glue so it cannot shift; use V-flip/Mirror in the panel if the image is inverted.
+2. Place a ruler on a flat floor. Center a bottle at 10, 15, 20, 30, and 40 cm (measured from the front bumper/gripper reference) and click **Record point** at each distance.
+3. Set `Pick distance` to the exact distance where your gripper can grab the bottle (verify manually).
+4. Measure `Car speed (cm/s)` by running manual Forward for 1000ms and measuring how far it travels.
+5. Keep `PATROL` disabled (driving forward blindly without an obstacle sensor is unsafe).
 
+## 12. WiFi Saving, mDNS, and Auto-Reconnect (No Reflashing Needed)
+- **Both ESP32 boards** include `wifi_manager.h` (keep it beside the `.ino` file in the sketch folder when uploading).
+- The last 2 WiFi networks are saved in flash alongside the hardcoded default (`oppoA6x`), connecting to the strongest signal on boot.
+- If none are found, the boards launch their own access points: **GC-MAIN-SETUP** / **GC-CAM-SETUP** (password: `gc12345678`). Connect via phone/laptop, open `http://192.168.4.1`, enter your SSID and password, and click Save to reboot and connect. If nobody connects within 3 minutes, it reboots to retry saved networks (useful if your hotspot starts late).
+- Automatically reconnects if WiFi drops during operation; reboots if disconnected for 90 seconds.
+- **mDNS:** Accessible via `http://gc-main.local` and `http://gc-cam.local`. Backend discovery order: UDP scan → mDNS → Manual IP (panel).
+- To add WiFi credentials while already connected: visit `http://gc-main.local/wifi?ssid=NAME&pass=PASSWORD`.
+- Because phone hotspots sometimes block device-to-device multicast/UDP, all three discovery methods are supported.
+- No changes are needed to the Uno/Nano code or wiring.
 
-## ১১. সেন্সর ছাড়া: ভিডিও থেকে দূরত্ব ও দিক (বর্তমান সেটআপ)
-- ESP32-CAM শুধু ছবি পাঠায়; **দূরত্ব ও দিক মাপে ব্যাকএন্ড** (ল্যাপটপে)।
-- **দূরত্ব:** ক্যামেরা রোবটে স্থির, বস্তু মেঝেতে পড়ে থাকে। বস্তু দূরে গেলে ছবিতে উপরে দেখায়। তাই bbox-এর নিচের প্রান্ত
-  (y2/H) → সেমি, আপনার ক্যালিব্রেশন টেবিল থেকে (1/দূরত্ব স্পেসে ইন্টারপোলেশন)। বস্তুর আকারের উপর নির্ভর করে না।
-- **দিক:** bbox-এর কেন্দ্র ছবির মাঝ থেকে কত সরে আছে → কোণ (ক্যামেরা FOV `HFOV_DEG` = ৬২° ধরা; ভুল হলে প্যানেলে বদলান)।
-- প্যানেলের **Target** কার্ডে এবং ভিডিওর লেবেলে দেখায়: `plastic 0.82 28cm R12` (R/L = ডান/বাম কত ডিগ্রি)।
-  `>70` মানে "ক্যালিব্রেশনের সবচেয়ে দূরের বিন্দুর চেয়েও দূরে" (শুধু নিম্নসীমা)।
-- গাড়ি প্রতিটি ধাপের পর আবার ছবি দেখে দূরত্ব ঠিক করে (closed-loop), তাই ছোট ভুল নিজে শুধরে যায়।
+## 13. Instructor Notes: Features, Limitations, and Demo Tips
 
-### ক্যালিব্রেশন (একবার, ক্যামেরা শক্ত করে লাগিয়ে)
-1. ক্যামেরা নড়বড়ে থাকলে ক্যালিব্রেশন ভুল হবে — টেপ/গ্লু দিয়ে শক্ত করুন; ছবি উল্টো থাকলে প্যানেলে V-flip/Mirror।
-2. সমতল মেঝেতে রুলার রাখুন; একটা বোতল ঠিক ছবির মাঝে রেখে ১০, ১৫, ২০, ৩০, ৪০ সেমিতে **Record point** চাপুন
-   (দূরত্ব = গাড়ির সামনের প্রান্ত/গ্রিপারের নাগালের রেফারেন্স থেকে বস্তু)।
-3. `Pick distance` = যে দূরত্বে গ্রিপার বস্তু ধরতে পারে (ম্যানুয়ালি দেখে ঠিক করুন)।
-4. `Car speed (cm/s)`: ম্যানুয়াল Forward ১০০০ms চালিয়ে কত সেমি গেল মাপুন।
-5. `PATROL` বন্ধ আছে (সেন্সর ছাড়া অন্ধভাবে সামনে চালানো নিরাপদ নয়)।
+### Features
+- Wireless AI-driven robot: ESP32-CAM → Laptop (YOLO11n: `plastic`/`paper`) → Commands → ESP32 → Uno/Nano (4WD) + 4-servo gripper.
+- Monocular **distance and angle estimation** from video using camera geometry and floor calibration.
+- Full autonomous loop: Search → Align → Approach → PICK/SKIP decision → Pick up → Deposit in bin → Reset.
+- Smart filtering: Evaluates detection confidence and reachability before attempting a pickup.
+- FastAPI Web Control Panel: Live video feed, bounding boxes with distance/angle overlays, manual/auto modes, live servo calibration, parameter tuning, logs, and emergency stop.
+- Reliability features: Auto IP discovery, flash-saved WiFi + captive portal, mDNS, watchdog timers, and timed fail-safe motor commands.
+- Concurrent architecture: Camera capture, AI inference, chassis movement, and gripper control run in separate threads/state machines.
 
-## ১২. WiFi সেভ, mDNS, অটো-রিকানেক্ট (প্রতিবার কোড আপলোড লাগবে না)
-- **দুই ESP32-তেই** `wifi_manager.h` আছে (স্কেচ ফোল্ডারে `.ino`-র পাশেই রাখুন, আপলোডের সময় একসাথে থাকবে)।
-- সর্বশেষ ২টি WiFi ফ্ল্যাশে সেভ থাকে + কোডে দেওয়া ডিফল্ট (`oppoA6x`)। বুটে সবচেয়ে জোরালোটিতে যুক্ত হয়।
-- কোনোটাই না পেলে নিজেই WiFi খোলে: **GC-MAIN-SETUP** / **GC-CAM-SETUP** (পাসওয়ার্ড `gc12345678`)।
-  ফোন/ল্যাপটপ দিয়ে যুক্ত হয়ে `http://192.168.4.1` খুলুন → SSID + পাসওয়ার্ড → Save → রিবুট হয়ে যুক্ত হবে।
-  ৩ মিনিটে কেউ না এলে রিবুট করে আবার পুরনো নেটওয়ার্ক চেষ্টা করে (হটস্পট দেরিতে চালু হলেও চলবে)।
-- চলতে চলতে WiFi গেলে অটো রিকানেক্ট; ৯০ সেকেন্ড না পেলে রিবুট।
-- **mDNS:** `http://gc-main.local`, `http://gc-cam.local`। ব্যাকএন্ড IP খোঁজার ক্রম: UDP স্ক্যান → mDNS → ম্যানুয়াল IP (প্যানেল)।
-- যুক্ত অবস্থায় নতুন WiFi দিতে: `http://gc-main.local/wifi?ssid=NAME&pass=PASSWORD`।
-- ফোন হটস্পট কখনো ডিভাইস-টু-ডিভাইস মাল্টিকাস্ট/UDP আটকায়; তাই তিন পদ্ধতিই রাখা হয়েছে।
-- Uno/Nano কোডে কোনো পরিবর্তন নেই (আপনার পরীক্ষিত কোডই)। তার খোলার দরকার নেই।
+### Limitations (For Transparent Evaluation)
+- **Camera-only ranging:** Requires calibration, assumes a flat floor and rigid camera mount, loses accuracy at longer distances, and is sensitive to lighting changes.
+- **No obstacle avoidance:** Without a distance sensor installed, it must operate on open, clear floors (HC-SR04/ToF support is built into the code for future upgrades).
+- **No grasp feedback or wheel encoders:** Cannot verify if an object was successfully gripped and relies on short closed-loop steps rather than odometry.
+- **Dataset constraints:** Trained on a small subset of TACO (2 classes only), so false positives can occur; camera resolution is 320×240 at a low framerate.
+- **Latency & payload:** ~0.3–0.5s WiFi latency requires slow, step-by-step movement; AI runs off-board on a laptop; battery lasts ~1.5–2 hours; L293D/MG90S hardware is suited only for small, lightweight trash.
+- **Stateless navigation:** Tracks one target at a time with no spatial mapping or memory.
 
-## ১৩. ইন্সট্রাক্টরের জন্য: ফিচার, সীমাবদ্ধতা, ডেমো
-
-### ফিচার
-- ওয়্যারলেস AI-চালিত রোবট: ESP32-CAM → ল্যাপটপ (YOLO11n: plastic/paper) → কমান্ড → ESP32 → Uno (4WD) + ৪ সার্ভো গ্রিপার।
-- ভিডিও থেকে বস্তুর **দিক ও দূরত্ব** নির্ণয় (ক্যামেরা-জ্যামিতি + ক্যালিব্রেশন)।
-- স্বয়ংক্রিয় চক্র: খোঁজা → সোজা করা → এগোনো → PICK/SKIP সিদ্ধান্ত → তোলা → বিনে ফেলা → শূন্য থেকে শুরু।
-- সিদ্ধান্ত: confidence ও নাগালের দূরত্ব দেখে তুলবে কি না ঠিক করে।
-- ওয়েব কন্ট্রোল প্যানেল (শুধু FastAPI): লাইভ ভিডিও, AI বক্স + দূরত্ব/দিক, ম্যানুয়াল/অটো, গ্রিপার ও সার্ভো ক্যালিব্রেশন, প্যারামিটার, লগ, ইমার্জেন্সি স্টপ।
-- নির্ভরযোগ্যতা: অটো IP ডিসকভারি, WiFi সেভ + পোর্টাল, mDNS, ওয়াচডগ, টাইমড ফেইল-সেফ মোটর।
-- সমান্তরাল কাজ: ক্যামেরা, AI, চ্যাসিস ও গ্রিপার আলাদা থ্রেড/স্টেট-মেশিনে।
-
-### সীমাবদ্ধতা (সৎভাবে বলুন)
-- দূরত্ব শুধু ক্যামেরা থেকে: ক্যালিব্রেশন লাগে; সমতল মেঝে ও স্থির ক্যামেরা ধরে নেয়; দূরে ভুল বাড়ে; আলো বদলালে ডিটেকশন কমে।
-- **বাধা শনাক্তকরণ/এড়ানো নেই** (দূরত্ব সেন্সর লাগানো হয়নি); তাই খোলা, ফাঁকা মেঝেতে চলে। ভবিষ্যতে HC-SR04/ToF যোগ হবে (কোড প্রস্তুত)।
-- গ্রিপারে তোলা সফল হলো কি না জানার সেন্সর নেই; চাকায় এনকোডার নেই (ছোট ধাপ + ক্যামেরা-সংশোধনে চলে)।
-- মডেল ছোট ডেটাসেটে (TACO) ট্রেন করা, শুধু ২ ক্লাস; ভুল শনাক্ত হতে পারে। ক্যামেরা ৩২০×২৪০, ফ্রেমরেট কম।
-- WiFi ল্যাটেন্সি (~০.৩–০.৫ সেকেন্ড) তাই গতি ধীর, ধাপে ধাপে।
-- AI ল্যাপটপে চলে (অনবোর্ড নয়); ব্যাটারি ~১.৫–২ ঘণ্টা; L293D/MG90S ছোট ও হালকা বস্তুর জন্য।
-- একসাথে একটি টার্গেট; ম্যাপ/স্মৃতি নেই।
-
-### ডেমো পরামর্শ
-1. সমতল, ফাঁকা, একরঙা মেঝে; ভালো আলো; আশপাশে আর কিছু নয়। ডেমোর আগে ক্যালিব্রেশন একবার করে নিন।
-2. প্যানেলে ভিডিও + Target কার্ড দেখান (দূরত্ব ও দিক বদলায়)।
-3. ম্যানুয়াল চালিয়ে গ্রিপার বাটন দেখান; তারপর একটা বোতল রেখে AUTO — ধীর স্পিডে।
-4. ইমার্জেন্সি স্টপ হাতের কাছে রাখুন; গাড়ি ও বোতল প্রথমে কাছাকাছি (৩০–৪০ সেমি) রেখে শুরু করুন।
+### Demo Recommendations
+1. Use a flat, empty, solid-colored floor with bright, even lighting and no surrounding clutter. Complete calibration beforehand.
+2. Show the live video feed and **Target** card on the panel (demonstrating real-time distance and angle updates).
+3. Demonstrate manual driving and gripper controls first, then place a single bottle ~30–40 cm away and run **AUTO** mode at low speed.
+4. Keep the **Emergency Stop** button ready at all times.
